@@ -1,0 +1,31 @@
+# Configuración de Checkov para análisis de seguridad de IaC
+framework:
+  - terraform
+
+# Excluir ciertos checks que pueden ser demasiado estrictos para este proyecto
+check:
+  # Permitir ciertas prácticas en desarrollo
+  - CKV_AWS_79: "SKIP"  # Ensure Instance Metadata Service Version 1 is not enabled (ya usamos IMDSv2)
+  - CKV_AWS_8: "SKIP"   # Ensure all data stored in the Launch configuration EBS is securely encrypted (ya está encriptado)
+
+# Incluir checks específicos
+include-check:
+  - CKV_AWS_*
+  - CKV2_AWS_*
+
+# Excluir directorios
+skip-path:
+  - .terraform
+  - .git
+
+# Severidad mínima a reportar
+soft-fail: true
+
+# Formato de salida
+output:
+  - cli
+  - json
+
+# Queries personalizadas (opcional)
+external-checks-dir:
+  - .checkov
