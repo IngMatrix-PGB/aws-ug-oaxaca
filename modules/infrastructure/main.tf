@@ -1,7 +1,10 @@
 terraform {
+  required_version = ">= 1.3"
+
   required_providers {
     aws = {
-      source = "hashicorp/aws"
+      source  = "hashicorp/aws"
+      version = ">= 5.92.0, < 6.0.0"
     }
   }
 }
@@ -69,7 +72,7 @@ data "aws_ssm_parameter" "al2023_x86" {
 # ============================================================================
 module "vpc" {
   source  = "terraform-aws-modules/vpc/aws"
-  version = "~> 5.9"
+  version = "~> 5.9.0"
 
   name = "${local.base_name}-vpc"
   cidr = var.vpc_cidr
@@ -135,7 +138,7 @@ resource "aws_security_group" "ec2_sg" {
 }
 module "rds_sg" {
   source  = "terraform-aws-modules/security-group/aws"
-  version = "~> 5.0"
+  version = "~> 5.0.0"
 
   name        = "${local.base_name}-rds-sg"
   description = "Security group for RDS - PostgreSQL access from EC2 only"
@@ -161,7 +164,7 @@ module "rds_sg" {
 # ============================================================================
 module "iam_ec2_role" {
   source  = "terraform-aws-modules/iam/aws//modules/iam-assumable-role"
-  version = "~> 5.34"
+  version = "~> 5.34.0"
 
   create_role           = true
   role_requires_mfa     = false
@@ -236,7 +239,7 @@ resource "aws_ecr_lifecycle_policy" "this" {
 # ============================================================================
 module "ec2" {
   source  = "terraform-aws-modules/ec2-instance/aws"
-  version = "< 6.0"
+  version = "~> 5.0.0"
 
   name = "${local.base_name}-ec2"
 
@@ -280,7 +283,7 @@ module "ec2" {
 # ============================================================================
 module "rds" {
   source  = "terraform-aws-modules/rds/aws"
-  version = "< 6.0"
+  version = "~> 6.0.0"
 
   identifier = "${local.base_name}-pg"
 

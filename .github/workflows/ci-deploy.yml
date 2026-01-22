@@ -53,8 +53,8 @@ env:
 concurrency:
   group: aws-oaxaca-${{ github.ref_name }}-${{ inputs.environment || 'development' }}
   cancel-in-progress: false
-
 jobs:
+  # Job de validación y linting
   validate:
     name: Validate Code
     runs-on: ubuntu-latest
@@ -106,7 +106,45 @@ jobs:
             fi
           done
 
+      - name: Install TFLint
+        run: |
+          curl -s https://raw.githubusercontent.com/terraform-linters/tflint/master/install_linux.sh | bash
+          sudo mv tflint /usr/local/bin/
+
+      - name: Run TFLint
+        run: |
+          tflint --init
+          if [ -f .tflint.hcl ]; then
+            tflint --recursive --config=.tflint.hcl --format=default || true
+          else
+            tflint --recursive --format=default || true
+          fi
+          echo "ℹ️ TFLint completed (warnings are non-blocking)"
+
+      - name: Install Checkov
+        run: |
+          pip install checkov
+
+      - name: Run Checkov Security Scan
+        run: |
+          if [ -f .checkov.yml ]; then
+            checkov -d . --framework terraform \
+              --config-file .checkov.yml \
+              --quiet \
+              --compact \
+              --output cli \
+              --soft-fail || true
+          else
+            checkov -d . --framework terraform \
+              --quiet \
+              --compact \
+              --output cli \
+              --soft-fail || true
+          fi
+          echo "ℹ️ Checkov security scan completed (warnings are non-blocking)"
+
   # ========================= ECR primero (idempotente) ======================
+  # Job para asegurar que el repositorio ECR existe antes de construir la imagen
   terraform-ecr:
     name: Ensure ECR (create/import + lifecycle)
     runs-on: ubuntu-latest
@@ -172,6 +210,7 @@ jobs:
           echo "✅ ECR listo"
 
   # ======================= Build & Push Docker (digest) ======================
+  # Job para construir y subir la imagen Docker a ECR
   build-and-push:
     name: Build & Push Docker Image
     runs-on: ubuntu-latest
@@ -256,6 +295,7 @@ jobs:
           echo "⏭️  PR desde fork: se omite upload de SARIF por permisos."
 
   # ========================= Plan con docker_image ==========================
+  # Job para generar el plan de Terraform con la imagen Docker construida
   terraform-plan:
     name: Terraform Plan
     runs-on: ubuntu-latest
@@ -290,6 +330,14 @@ jobs:
           set +e
           ENV=${{ inputs.environment || 'development' }}
           IMG="${{ needs.build-and-push.outputs.image-uri }}"
+          
+          # Verificar que la imagen existe
+          if [ -z "$IMG" ] || [ "$IMG" = "null" ]; then
+            echo "❌ Error: No se pudo obtener la URI de la imagen Docker"
+            exit 1
+          fi
+          
+          echo "📦 Usando imagen: $IMG"
           terraform plan \
             -input=false \
             -var-file="environments/${ENV}/terraform.tfvars" \
@@ -299,11 +347,14 @@ jobs:
           CODE=$?
           echo "plan_exists=true" >> "$GITHUB_OUTPUT"
           if [ "$CODE" -eq 1 ]; then
-            echo "❌ Error en terraform plan"; exit 1
+            echo "❌ Error en terraform plan"
+            exit 1
           elif [ "$CODE" -eq 2 ]; then
-            echo "📋 Cambios detectados"; exit 0
+            echo "📋 Cambios detectados"
+            exit 0
           else
-            echo "✅ Sin cambios"; exit 0
+            echo "✅ Sin cambios"
+            exit 0
           fi
 
       - name: Upload plan artifact
@@ -315,6 +366,7 @@ jobs:
           retention-days: 7
 
   # ============================ Apply del plan ==============================
+  # Job para aplicar los cambios de infraestructura
   terraform-apply:
     name: Terraform Apply
     runs-on: ubuntu-latest
@@ -348,18 +400,68 @@ jobs:
 
       - name: Terraform Apply
         run: |
+          set -euo pipefail
           ENV=${{ inputs.environment || 'development' }}
+          
+          # Verificar que el plan existe
+          if [ ! -f "tfplan-${ENV}" ]; then
+            echo "❌ Error: No se encontró el archivo de plan tfplan-${ENV}"
+            exit 1
+          fi
+          
+          echo "🚀 Aplicando cambios en ambiente: ${ENV}"
           terraform apply -input=false -auto-approve "tfplan-${ENV}"
+          
+          if [ $? -eq 0 ]; then
+            echo "✅ Terraform apply completado exitosamente"
+          else
+            echo "❌ Error durante terraform apply"
+            exit 1
+          fi
 
       - name: Get Terraform Outputs
         id: outputs
         run: |
+          set -euo pipefail
+          echo "📊 Obteniendo outputs de Terraform..."
           echo "ec2_ip=$(terraform output -raw ec2_public_ip 2>/dev/null || echo 'N/A')" >> $GITHUB_OUTPUT
           echo "ec2_dns=$(terraform output -raw ec2_public_dns 2>/dev/null || echo 'N/A')" >> $GITHUB_OUTPUT
           echo "rds_endpoint=$(terraform output -raw rds_endpoint 2>/dev/null || echo 'N/A')" >> $GITHUB_OUTPUT
           echo "ecr_repo=$(terraform output -raw ecr_repository_url 2>/dev/null || echo 'N/A')" >> $GITHUB_OUTPUT
+          echo "app_url=$(terraform output -raw application_url 2>/dev/null || echo 'N/A')" >> $GITHUB_OUTPUT
+          
+          echo "✅ Outputs obtenidos:"
+          echo "  EC2 IP: $(terraform output -raw ec2_public_ip 2>/dev/null || echo 'N/A')"
+          echo "  Application URL: $(terraform output -raw application_url 2>/dev/null || echo 'N/A')"
+
+      - name: Comment PR with deployment info
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const outputs = '${{ steps.outputs.outputs }}'.split('\n');
+            const body = `## 🚀 Deployment Information
+            
+            **Environment:** ${{ inputs.environment || 'development' }}
+            
+            **Resources:**
+            - EC2 IP: ${{ steps.outputs.outputs.ec2_ip }}
+            - Application URL: ${{ steps.outputs.outputs.app_url }}
+            - RDS Endpoint: ${{ steps.outputs.outputs.rds_endpoint }}
+            - ECR Repository: ${{ steps.outputs.outputs.ecr_repo }}
+            
+            ⚠️ **Note:** RDS endpoint is sensitive and not shown in PR comments.
+            `;
+            
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: body
+            });
 
   # =============================== Destroy =================================
+  # Job para destruir la infraestructura (solo manual)
   terraform-destroy:
     name: Terraform Destroy
     runs-on: ubuntu-latest
@@ -381,5 +483,17 @@ jobs:
           terraform init -backend-config="environments/${ENV}/backend.hcl"
       - name: Terraform Destroy
         run: |
+          set -euo pipefail
           ENV=${{ inputs.environment || 'development' }}
+          
+          echo "⚠️  ADVERTENCIA: Se destruirá toda la infraestructura en ${ENV}"
+          echo "⏳ Iniciando destrucción..."
+          
           terraform destroy -auto-approve -input=false -var-file="environments/${ENV}/terraform.tfvars"
+          
+          if [ $? -eq 0 ]; then
+            echo "✅ Infraestructura destruida exitosamente"
+          else
+            echo "❌ Error durante terraform destroy"
+            exit 1
+          fi

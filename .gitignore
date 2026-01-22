@@ -33,7 +33,13 @@ terraform.rc
 tfplan-*
 
 # Ignore lock files (opcional, algunos prefieren commitearlo)
- .terraform.lock.hcl
+.terraform.lock.hcl
+
+# TFLint cache
+.tflint.hcl.lock
+
+# Checkov cache
+.checkov_cache/
 
 # Ignore direnv files
 .envrc
